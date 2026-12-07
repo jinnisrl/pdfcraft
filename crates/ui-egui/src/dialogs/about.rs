@@ -1,29 +1,45 @@
 //! Help ▸ About: the framework's hosted About dialog over the app's info and the baked credits.
 
 use craft::behavior::IconId;
-use craft::ui::patterns::form_dialogs::{AboutImage, AboutInfo, AboutLink, AboutTab, HostedAbout};
+#[cfg(not(feature = "unbranded"))]
+use craft::ui::patterns::form_dialogs::AboutImage;
+use craft::ui::patterns::form_dialogs::{AboutInfo, AboutLink, AboutTab, HostedAbout};
 
 use crate::PdfCraftApp;
 
+#[cfg(not(feature = "unbranded"))]
 /// The ArtCraft mark, unmodified (AGENTS.md §1.2); the framework draws it through its SVG picture.
 const MARK: &[u8] = include_bytes!("../../../../docs/brand/artcraft-mark.svg");
+#[cfg(not(feature = "unbranded"))]
 /// The ArtCraft wordmark for a light theme.
 const LOGO: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo.svg");
+#[cfg(not(feature = "unbranded"))]
 /// The ArtCraft wordmark for a dark theme, which the light one would not read on.
 const LOGO_WHITE: &[u8] = include_bytes!("../../../../docs/brand/artcraft-logo-white.svg");
+
+/// The one sentence about the application. A modified build may still say, in plain text, what it is based on.
+fn blurb() -> String {
+    let blurb = tl!("A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0.");
+    if cfg!(feature = "unbranded") {
+        format!("{blurb} Based on PdfCraft by the ArtCraft team and community.")
+    } else {
+        blurb.to_string()
+    }
+}
 
 /// What the About tab shows: PdfCraft's name, blurb and version, the ArtCraft brand, and the community links.
 fn info() -> AboutInfo {
     let info = AboutInfo::new(
         "PdfCraft",
-        tl!("A clean-room, open-source PDF application written in Rust. MIT OR Apache-2.0."),
+        blurb(),
         pdfcraft_engine::build_info::version(),
     )
-    .mark(AboutImage::svg("ArtCraft", MARK))
-    .part_of(AboutImage::svg("ArtCraft", LOGO).dark(LOGO_WHITE))
     .built_with("Rendering: hayro (bootstrap) · UI: egui · Icons: Lucide (ISC) · Fonts: Inter, JetBrains Mono, Dancing Script (OFL)");
+    // The ArtCraft mark and wordmark stay out of a modified build (docs/brand/LICENSE-brand.txt).
+    #[cfg(not(feature = "unbranded"))]
+    let info = info.mark(AboutImage::svg("ArtCraft", MARK)).part_of(AboutImage::svg("ArtCraft", LOGO).dark(LOGO_WHITE));
     info.links(pdfcraft_engine::links::LINKS.iter().enumerate().map(|(i, l)| {
-        let label = if i == 0 { tl!("Join our Discord") } else { tl!(l.label) };
+        let label = if i == 0 && l.command == "help.discord" { tl!("Join our Discord") } else { tl!(l.label) };
         AboutLink::new(label.to_string(), l.url).icon(IconId::new(l.icon))
     }))
 }

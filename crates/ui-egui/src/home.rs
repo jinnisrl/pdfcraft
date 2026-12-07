@@ -141,7 +141,8 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let pinned_tools: Vec<&'static ToolGroup> = app.pinned_tools.iter().filter_map(|id| catalog::group(id)).collect();
     let recommended: Vec<&'static ToolGroup> = RECOMMENDED.iter().filter(|id| !app.is_tool_pinned(id)).filter_map(|id| catalog::group(id)).collect();
-    let community_card = !app.community_card_closed;
+    // The community card carries the ArtCraft mark and name: not in an unbranded build.
+    let community_card = !app.community_card_closed && cfg!(not(feature = "unbranded"));
     let asked = RefCell::new(Vec::new());
 
     // PLAN: assumed fields `recent_view: RecentView` and `recent_sort: RecentSort` on PdfCraftApp (pdf-hub-w1).
@@ -174,8 +175,9 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
                         Row::new().wrap(true).show(ui, |ui, _| {
                             for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
-                                let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };
-                                let variant = if i == 0 { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
+                                let discord = i == 0 && link.command == "help.discord";
+                                let label = if discord { tl!("Join our Discord") } else { tl!(link.label) };
+                                let variant = if discord { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
                                 if clicked(&Button::new(label.to_string()).variant(variant).icon(IconId::new(link.icon)).show(ui)) {
                                     asked.borrow_mut().push(Asked::Link(link.command));
                                 }

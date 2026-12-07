@@ -9,6 +9,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# `trunk build --release --features unbranded`: a build without the ArtCraft name and marks,
+# for sites that host a modified PdfCraft (docs/brand/LICENSE-brand.txt).
+unbranded = ["pdfcraft-ui-egui/unbranded"]
+
 [dependencies]
 pdfcraft-ui-egui = { workspace = true }
 # The framework, through its facade (contract head), with the UI runtime the canvas is installed with.

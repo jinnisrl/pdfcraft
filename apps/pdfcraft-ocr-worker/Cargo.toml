@@ -9,6 +9,11 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Trunk hands `--features unbranded` (apps/pdfcraft-web) to every crate of the page, this worker
+# included; it has nothing to leave out.
+unbranded = []
+
 [dependencies]
 pdfcraft-ocr = { workspace = true }
 
