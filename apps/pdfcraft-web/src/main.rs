@@ -82,7 +82,7 @@ fn main() {
                         {
                             app.comment_prefs.author = author.chars().take(200).collect();
                         }
-                        bridge.listen(opens.clone());
+                        bridge.listen(opens.clone(), app.path_inbox.clone(), cc.egui_ctx.clone());
                         app.host_save = Some(bridge.save_fn());
                         app.host_dirty = Some(bridge.dirty_fn());
                         bridge.post_ready();
@@ -175,15 +175,23 @@ fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
 ///   `?file=` URL; a file over [`host::MAX_OPEN_BYTES`] is refused before it is copied.
 /// - `pdfcraft:save` (to the host): `{ name, saveAs, bytes }` when the user saves through the
 ///   connected bridge. The host stores the file and reports its own errors.
+/// - With `?host=parent`, `pdfcraft:open` also takes a `path` (starting with `/`): the document
+///   lives at that path, as if read from it, and its `pdfcraft:save` carries the same `path`. A
+///   file from the computer or a new document sends none, so the parent can tell its own
+///   document from any other; the file name alone can't, since two files may share it. The
+///   field is this shell's, beside the shared contract (which has no `path`).
 /// - `pdfcraft:dirty` whenever unsaved work appears or goes away, `pdfcraft:failed` when the app
 ///   couldn't start.
 #[cfg(target_arch = "wasm32")]
 mod host {
+    use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
 
     use craft::platform::open::IntakeSender;
     use craft_web_host::web::{FileData, Host, Message};
+    use eframe::wasm_bindgen::closure::Closure;
+    use eframe::wasm_bindgen::{JsCast, JsValue};
 
     /// The app id in the host messages (`pdfcraft:ready`).
     const APP: &str = "pdfcraft";
@@ -194,9 +202,18 @@ mod host {
     /// The largest file the host may hand over to open, checked before it is copied (the app's own readers have their own limits).
     pub(super) const MAX_OPEN_BYTES: u64 = 512 << 20;
 
+    /// The longest `path` a parent page may give a document; a longer one is ignored.
+    const MAX_PATH_CHARS: usize = 1024;
+
     #[derive(Clone)]
     pub struct Bridge {
         host: Rc<Host>,
+        /// The same-origin parent window and this origin, with `?host=parent` only: the `path`
+        /// of a document travels beside the shared contract, straight to and from that window.
+        parent: Option<(web_sys::Window, String)>,
+        /// The `path` of the `pdfcraft:open` being delivered, read just before the shared
+        /// bridge hands the same message over.
+        open_path: Rc<RefCell<Option<String>>>,
     }
 
     impl Bridge {
@@ -205,7 +222,15 @@ mod host {
         /// another origin (messages only go to this origin, so the browser would drop every save
         /// without an error while the document showed as saved, #2167).
         pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-            Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
+            let host = Host::connect(APP, canvas)?;
+            // `Host::connect` has checked that the parent exists and is on this origin.
+            let parent = (host.mode() == craft_web_host::Mode::Parent)
+                .then(|| {
+                    let window = web_sys::window()?;
+                    Some((window.parent().ok()??, window.location().origin().ok()?))
+                })
+                .flatten();
+            Some(Self { host: Rc::new(host), parent, open_path: Rc::default() })
         }
 
         pub fn post_ready(&self) {
@@ -218,17 +243,59 @@ mod host {
         }
 
         /// Hear `pdfcraft:open` and hand the file to the app's intake, like a `?file=` download.
-        pub fn listen(&self, opens: IntakeSender) {
+        ///
+        /// A parent page may add a `path` to the message. The shared bridge doesn't read it, so a
+        /// listener registered before the bridge's own (listeners run in that order) notes it for
+        /// the delivery that follows in the same event; a file with a path goes to `path_inbox`.
+        pub fn listen(&self, opens: IntakeSender, path_inbox: pdfcraft_ui_egui::PathInbox, ctx: egui::Context) {
+            self.note_open_paths();
+            let open_path = self.open_path.clone();
             self.host.listen(move |message| {
                 if let Message::Open { name, data } = message {
-                    queue_open(&name, &data, &opens);
+                    match open_path.borrow_mut().take() {
+                        Some(path) => {
+                            if let Some((name, bytes)) = host_file(&name, &data)
+                                && let Ok(mut queue) = path_inbox.lock()
+                            {
+                                queue.push((name, path, bytes));
+                                ctx.request_repaint();
+                            }
+                        }
+                        None => queue_open(&name, &data, &opens),
+                    }
                 }
             });
         }
 
+        /// Note the `path` of every `pdfcraft:open` the parent posts (or that it has none), with
+        /// the shared bridge's own checks: only the parent window, only this origin.
+        fn note_open_paths(&self) {
+            let Some((parent, origin)) = self.parent.clone() else { return };
+            let Some(window) = web_sys::window() else { return };
+            let open_path = self.open_path.clone();
+            let open_type = craft_web_host::message_type(APP, "open");
+            let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+                if event.origin() != origin || !event.source().is_some_and(|s| js_sys::Object::is(&s, &parent)) {
+                    return;
+                }
+                let data = event.data();
+                if field(&data, "type").as_deref() != Some(open_type.as_str()) {
+                    return;
+                }
+                *open_path.borrow_mut() = field(&data, "path").filter(|p| p.starts_with('/') && p.len() > 1 && p.chars().count() <= MAX_PATH_CHARS);
+            });
+            if window.add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref()).is_ok() {
+                on_message.forget();
+            }
+        }
+
         pub fn save_fn(&self) -> pdfcraft_ui_egui::HostSaveFn {
             let host = self.host.clone();
-            Box::new(move |name, bytes, save_as| host.post_save(name, bytes, None, save_as))
+            let parent = self.parent.clone();
+            Box::new(move |name, path, bytes, save_as| match (path, &parent) {
+                (Some(path), Some((parent, origin))) => post_save_with_path(parent, origin, name, path, bytes, save_as),
+                _ => host.post_save(name, bytes, None, save_as),
+            })
         }
 
         pub fn dirty_fn(&self) -> pdfcraft_ui_egui::HostDirtyFn {
@@ -248,19 +315,49 @@ mod host {
     /// intake, which wakes the app. The crate has cleaned the name (and cut it to 255
     /// characters); a blank one comes as `document` and becomes `document.pdf`.
     fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
+        if let Some((name, bytes)) = host_file(name, data) {
+            opens.open_bytes(name, Arc::from(bytes));
+        }
+    }
+
+    /// The name and bytes of a file the host sent, or `None` (with a console warning) for one
+    /// PdfCraft doesn't take.
+    fn host_file(name: &str, data: &FileData) -> Option<(String, Vec<u8>)> {
         let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
         let FileData::Bytes(view) = data else {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: host file {name} came as a File; PdfCraft reads bytes only; not opened").into());
-            return;
+            return None;
         };
         // A file from the host is untrusted input: refuse an oversized one before copying it into the app's memory.
         if data.size() > MAX_OPEN_BYTES as f64 {
             eframe::web_sys::console::warn_1(
                 &format!("PdfCraft: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
             );
-            return;
+            return None;
         }
-        opens.open_bytes(name, Arc::from(view.to_vec()));
+        Some((name, view.to_vec()))
+    }
+
+    /// `pdfcraft:save` for a document the parent opened with a `path`: the shared contract's
+    /// message (`name`, `bytes` as a transferred `ArrayBuffer`, `saveAs`) plus that `path`.
+    fn post_save_with_path(parent: &web_sys::Window, origin: &str, name: &str, path: &str, bytes: &[u8], save_as: bool) -> Result<(), String> {
+        let error = |e: JsValue| e.as_string().unwrap_or_else(|| format!("{e:?}"));
+        let buffer = js_sys::Uint8Array::from(bytes).buffer();
+        let message = js_sys::Object::new();
+        for (key, value) in [
+            ("type", JsValue::from(craft_web_host::message_type(APP, "save"))),
+            ("name", JsValue::from(craft_web_host::file_name(Some(name), "document"))),
+            ("path", JsValue::from(path)),
+            ("bytes", buffer.clone().into()),
+            ("saveAs", save_as.into()),
+        ] {
+            js_sys::Reflect::set(&message, &key.into(), &value).map_err(error)?;
+        }
+        parent.post_message_with_transfer(&message, origin, &js_sys::Array::of1(&buffer)).map_err(error)
+    }
+
+    fn field(data: &JsValue, key: &str) -> Option<String> {
+        js_sys::Reflect::get(data, &key.into()).ok()?.as_string()
     }
 }
 

@@ -122,7 +122,7 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::{HostDirtyFn, HostSaveFn};
+pub use hooks::{HostDirtyFn, HostSaveFn, PathInbox};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
@@ -542,6 +542,10 @@ pub struct PdfCraftApp {
     screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
     /// Saves documents through a connected embedding page instead of the browser picker.
     pub host_save: Option<HostSaveFn>,
+    /// Files a host page sent with the path it keeps them under (web `pdfcraft:open` with a
+    /// `path`): opened as if read from that path, which every save of the document then hands
+    /// back (see [`HostSaveFn`]).
+    pub path_inbox: PathInbox,
     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).
     pub host_dirty: Option<HostDirtyFn>,
     /// Requests from the operating system, polled at the start of every frame's logic (macOS Apple

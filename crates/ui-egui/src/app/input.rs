@@ -77,8 +77,17 @@ impl PdfCraftApp {
         let opening = !self.pending_opens.is_empty();
         #[cfg(target_arch = "wasm32")]
         let opening = false;
-        if self.startup_files.is_empty() || opening || self.image_import.is_some() || self.modal_open() {
+        let no_host_files = self.path_inbox.lock().map_or(true, |q| q.is_empty());
+        if (self.startup_files.is_empty() && no_host_files) || opening || self.image_import.is_some() || self.modal_open() {
             return;
+        }
+        // Files a host page sent with their own path (see [`crate::PathInbox`]) open as if read from it.
+        let hosted = self.path_inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for (name, path, bytes) in hosted {
+            let activate = !self.startup_superseded;
+            if let Err(error) = self.open_bytes_with_focus(ctx, &name, Some(path), bytes, activate) {
+                self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &error)]);
+            }
         }
         for (name, bytes) in std::mem::take(&mut self.startup_files) {
             let activate = !self.startup_superseded;

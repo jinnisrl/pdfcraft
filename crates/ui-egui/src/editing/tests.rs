@@ -88,12 +88,12 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
     assert!(app.session.get(id).unwrap().dirty);
     assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), None, "unhosted saves still use the browser picker");
-    app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
+    app.host_save = Some(Box::new(|_, _, _, _| Err("host rejected".into())));
     assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
     assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
     let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
     let sink = received.clone();
-    app.host_save = Some(Box::new(move |name, bytes, as_copy| {
+    app.host_save = Some(Box::new(move |name, _, bytes, as_copy| {
         sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
         Ok(())
     }));
@@ -110,6 +110,38 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     let mut reopened = pdfcraft_engine::Session::new();
     let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
+}
+
+/// A file the host page sent with its own path (`path_inbox`, the web bridge's `pdfcraft:open` with a `path`) opens
+/// as if read from that path, and every save hands the path back, so the page can tell its own document from a
+/// file of the same name; a document without one hands back none.
+#[test]
+fn host_save_hands_back_the_path_the_host_opened_the_document_with() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "contract.pdf", None, one_page_pdf()).unwrap();
+    app.path_inbox.lock().unwrap().push(("contract.pdf".into(), "/host-mark/contract.pdf".into(), one_page_pdf()));
+    app.open_intake(&ctx);
+    assert!(app.path_inbox.lock().unwrap().is_empty());
+    assert_eq!(app.views.len(), 2);
+    let (local, hosted) = (app.views[0].id, app.views[1].id);
+    assert_eq!(app.session.get(local).unwrap().path, None);
+    assert_eq!(app.session.get(hosted).unwrap().path.as_deref(), Some("/host-mark/contract.pdf"));
+    let received = Arc::new(Mutex::new(Vec::<(String, Option<String>, bool)>::new()));
+    let sink = received.clone();
+    app.host_save = Some(Box::new(move |name, path, _, as_copy| {
+        sink.lock().unwrap().push((name.to_owned(), path.map(str::to_owned), as_copy));
+        Ok(())
+    }));
+    assert_eq!(app.save_to_host(&ctx, hosted, "contract.pdf", SaveTarget::InPlace), Some(true));
+    assert_eq!(app.save_to_host(&ctx, local, "contract.pdf", SaveTarget::InPlace), Some(true));
+    assert_eq!(app.save_to_host(&ctx, hosted, "contract.pdf", SaveTarget::As), Some(true));
+    assert_eq!(app.session.get(hosted).unwrap().path.as_deref(), Some("/host-mark/contract.pdf"), "a host save keeps the host's path");
+    let saved = received.lock().unwrap();
+    assert_eq!(saved[0], ("contract.pdf".to_owned(), Some("/host-mark/contract.pdf".to_owned()), false));
+    assert_eq!(saved[1], ("contract.pdf".to_owned(), None, false));
+    assert_eq!(saved[2], ("contract.pdf".to_owned(), Some("/host-mark/contract.pdf".to_owned()), true));
 }
 
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.

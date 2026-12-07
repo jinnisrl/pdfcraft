@@ -420,6 +420,7 @@ impl PdfCraftApp {
             screen_mode: Default::default(),
             screen_mode_before_full_screen: Default::default(),
             host_save: None,
+            path_inbox: Default::default(),
             host_dirty: None,
             os_events: None,
             close_guard: None,

@@ -53,7 +53,8 @@ impl PdfCraftApp {
     /// screen, the display it will go back to, at the page reached.
     fn view_to_remember(&self, index: usize) -> Option<LastView> {
         let view = self.views.get(index)?;
-        let path = self.session.get(view.id)?.path.as_deref()?;
+        // On the web a path is the host page's, never reopened from here: nothing to remember.
+        let path = self.session.get(view.id)?.path.as_deref().filter(|_| cfg!(not(target_arch = "wasm32")))?;
         // PLAN: assumed `DocView::current() -> usize` and `SavedDisplay { display: PageDisplay, zoom: f64, .. }` (pdf-canvas-w8, pdf-canvas-w10); the remaining errors come from those sets not having landed.
         let shown = view.normal_display();
         Some(LastView {

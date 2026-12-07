@@ -109,6 +109,17 @@ From a source build, `trunk build --release` doesn't fetch the models. Add them 
   downloads) are blocked.
 - Don't send `X-Frame-Options: DENY` or a `frame-ancestors` CSP that excludes the embedding page.
 
+### A document with the host page's own path
+
+With `?host=parent`, the parent may add a `path` (a string starting with `/`, at most 1024
+characters) to `pdfcraft:open`: `{ type: "pdfcraft:open", name, bytes, path }`. The document then
+lives at that path, as if read from it, and every `pdfcraft:save` of that document carries the
+same `path`. A file the user opened from the computer, or a new document, sends no `path`. A page
+that gives its own file a path only it hands out (a fresh random folder per session, for example)
+can so tell that file's saves from any other's; the file name alone can't, since two files may
+share it. Such a path stays out of Recent and of the remembered views. The field is PdfCraft's own,
+beside the shared contract described below.
+
 ## Same-document host mode (no iframe)
 
 A host application can also run PdfCraft from its own document: it loads the wasm-bindgen module
